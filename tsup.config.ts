@@ -1,7 +1,11 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  entry: ["src/index.ts"],
+  entry: {
+    index: "src/index.ts",
+    "kit/index": "src/kit/index.ts",
+    "legacy/index": "src/legacy/index.ts",
+  },
   format: ["cjs", "esm"],
   dts: true,
   splitting: false,

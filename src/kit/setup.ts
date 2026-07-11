@@ -1,5 +1,7 @@
-import { createSolanaClient } from "gill";
 import {
+  createSolanaRpc,
+  createSolanaRpcSubscriptions,
+  sendAndConfirmTransactionFactory,
   createKeyPairSignerFromBytes,
   address,
   createTransactionMessage,
@@ -7,13 +9,11 @@ import {
   setTransactionMessageLifetimeUsingBlockhash,
   appendTransactionMessageInstruction,
   signTransactionMessageWithSigners,
-  sendAndConfirmTransactionFactory,
   AccountRole,
   pipe,
   type Address,
-  createSolanaRpcSubscriptions,
 } from "@solana/kit";
-import type { NaclacProvider } from "../provider";
+import type { NaclacProvider } from "./provider";
 import { SYSTEM_PROGRAM_ID } from "../constants";
 
 export type Cluster =
@@ -24,38 +24,62 @@ export type Cluster =
   | (string & {});
 
 /**
- * Creates a NaclacProvider from a cluster moniker or custom RPC URL.
- * Uses gill's createSolanaClient under the hood which provides a bound
- * sendAndConfirmTransaction for use by the token utilities.
+ * Creates a NaclacProvider from a cluster moniker or custom RPC URL using standard @solana/kit clients.
  */
 export function createProvider(
   cluster: Cluster,
   signer: any,
   clusterSubscriptions?: Cluster,
 ): NaclacProvider {
-  // gill's createSolanaClient accepts a moniker ("devnet", "mainnet", "localnet")
-  // or a full HTTPS URL. Map "testnet" manually since gill may not recognise it.
-  const urlOrMoniker =
-    cluster === "testnet" ? "https://api.testnet.solana.com" : cluster;
+  let httpUrl: string;
+  let wsUrl: string;
 
-  const {
+  if (cluster === "mainnet") {
+    httpUrl = "https://api.mainnet-beta.solana.com";
+    wsUrl = "wss://api.mainnet-beta.solana.com";
+  } else if (cluster === "devnet") {
+    httpUrl = "https://api.devnet.solana.com";
+    wsUrl = "wss://api.devnet.solana.com";
+  } else if (cluster === "testnet") {
+    httpUrl = "https://api.testnet.solana.com";
+    wsUrl = "wss://api.testnet.solana.com";
+  } else if (cluster === "localnet" || cluster.includes("localhost") || cluster.includes("127.0.0.1")) {
+    httpUrl = "http://127.0.0.1:8899";
+    wsUrl = "ws://127.0.0.1:8900";
+  } else {
+    httpUrl = cluster;
+    wsUrl = cluster.replace("https://", "wss://").replace("http://", "ws://");
+  }
+
+  const rpc = createSolanaRpc(httpUrl);
+  
+  let subWsUrl = wsUrl;
+  if (clusterSubscriptions) {
+    if (clusterSubscriptions === "mainnet") {
+      subWsUrl = "wss://api.mainnet-beta.solana.com";
+    } else if (clusterSubscriptions === "devnet") {
+      subWsUrl = "wss://api.devnet.solana.com";
+    } else if (clusterSubscriptions === "testnet") {
+      subWsUrl = "wss://api.testnet.solana.com";
+    } else if (clusterSubscriptions === "localnet") {
+      subWsUrl = "ws://127.0.0.1:8900";
+    } else {
+      subWsUrl = clusterSubscriptions;
+    }
+  }
+  const rpcSubscriptions = createSolanaRpcSubscriptions(subWsUrl);
+
+  const sendAndConfirm = sendAndConfirmTransactionFactory({
     rpc,
-    rpcSubscriptions: defaultSubscriptions,
-    sendAndConfirmTransaction,
-  } = createSolanaClient({
-    urlOrMoniker,
+    rpcSubscriptions,
   });
-
-  const rpcSubscriptions = clusterSubscriptions
-    ? createSolanaRpcSubscriptions(clusterSubscriptions)
-    : defaultSubscriptions;
 
   return {
     rpc: rpc as any,
     rpcSubscriptions: rpcSubscriptions as any,
     signer,
     commitment: "confirmed",
-    _sendAndConfirm: sendAndConfirmTransaction as any,
+    _sendAndConfirm: (tx: any) => sendAndConfirm(tx, { commitment: "confirmed" }),
     getBalance: async (addr: string | Address) => {
       const res = await rpc.getAccountInfo(address(addr as string), { commitment: "confirmed" }).send();
       return res.value?.lamports ?? 0n;
@@ -101,7 +125,7 @@ export async function transferSol(
   view.setBigUint64(4, amount, true);
 
   const instruction = {
-    programAddress: SYSTEM_PROGRAM_ID,
+    programAddress: SYSTEM_PROGRAM_ID as Address,
     accounts: [
       { address: provider.signer.address, role: AccountRole.WRITABLE_SIGNER },
       { address: toAddress, role: AccountRole.WRITABLE },

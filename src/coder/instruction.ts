@@ -15,7 +15,8 @@ import { getIdlCodec } from "./types";
  */
 export function encodeInstructionData(
   instruction: IdlInstruction,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  definedTypes?: readonly any[]
 ): Uint8Array {
   const discriminator = new Uint8Array(instruction.discriminator);
 
@@ -31,7 +32,7 @@ export function encodeInstructionData(
         `Expected arguments: [${instruction.args.map((a) => a.name).join(", ")}].`
       );
     }
-    const codec = getIdlCodec(argDef.type);
+    const codec = getIdlCodec(argDef.type, definedTypes);
     return codec.encode(value);
   });
 
@@ -62,14 +63,15 @@ export function encodeInstructionData(
  * @returns      A plain object with decoded field values.
  */
 export function decodeAccountData(
-  fields: readonly { name: string; type: string }[],
-  data: Uint8Array
+  fields: readonly { name: string; type: string | Record<string, unknown> }[],
+  data: Uint8Array,
+  definedTypes?: readonly any[]
 ): Record<string, unknown> {
   let offset = 8;
   const result: Record<string, unknown> = {};
 
   for (const field of fields) {
-    const codec = getIdlCodec(field.type);
+    const codec = getIdlCodec(field.type, definedTypes);
     const [value, newOffset] = codec.read(data, offset);
     result[field.name] = value;
     offset = newOffset;

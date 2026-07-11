@@ -1,6 +1,6 @@
 import type { Address } from "@solana/kit";
 import { getProgramDerivedAddress, address, getAddressEncoder } from "@solana/kit";
-import type { IdlAccount, IdlSeed } from "../idl";
+import type { IdlSeed } from "../idl";
 import { getBase58Encoder } from "@solana/codecs";
 import { TOKEN_PROGRAM_ID, ATA_PROGRAM_ID } from "../constants";
 import { getIdlCodec } from "../coder/types";
@@ -29,7 +29,7 @@ export async function getAssociatedTokenAddress(
 ): Promise<[Address, number]> {
   const encoder = getBase58Encoder();
   const result = await getProgramDerivedAddress({
-    programAddress: ATA_PROGRAM_ID,
+    programAddress: address(ATA_PROGRAM_ID),
     seeds: [
       encoder.encode(owner as string),
       encoder.encode(tokenProgram as string),
@@ -37,6 +37,33 @@ export async function getAssociatedTokenAddress(
     ],
   });
   return result as unknown as [Address, number];
+}
+
+function resolveLeafType(
+  path: string,
+  ixDef: IdlInstruction,
+  definedTypes?: readonly any[]
+): any {
+  const parts = path.split(".");
+  const rootArg = ixDef.args.find((a) => a.name === parts[0]);
+  if (!rootArg) return undefined;
+
+  let currentType = rootArg.type;
+  for (let i = 1; i < parts.length; i++) {
+    if (typeof currentType === "object" && currentType !== null && "defined" in currentType) {
+      const typeName = currentType.defined;
+      const def = definedTypes?.find((d) => d.name === typeName);
+      if (!def || def.type.kind !== "struct") {
+        return undefined;
+      }
+      const field = def.type.fields.find((f: any) => f.name === parts[i]);
+      if (!field) return undefined;
+      currentType = field.type;
+    } else {
+      return undefined;
+    }
+  }
+  return currentType;
 }
 
 /**
@@ -55,14 +82,15 @@ function resolveSeed(
   seed: IdlSeed,
   ixDef: IdlInstruction,
   args: Record<string, unknown>,
-  accounts: Record<string, Address>
+  accounts: Record<string, Address>,
+  definedTypes?: readonly any[]
 ): Uint8Array {
   switch (seed.kind) {
     case "const":
       return new Uint8Array(seed.value);
 
     case "arg": {
-      const val = args[seed.path];
+      const val = seed.path.split('.').reduce((acc, part) => (acc as any)?.[part], args);
       if (val === undefined) {
         throw new Error(
           `[Naclac/PDA] Arg seed references "${seed.path}" but it was not found in the provided args.`
@@ -70,14 +98,14 @@ function resolveSeed(
       }
 
       // Look up the argument type in the IDL to use the correct codec
-      const argDef = ixDef.args.find((a) => a.name === seed.path);
-      if (!argDef) {
+      const leafType = resolveLeafType(seed.path, ixDef, definedTypes);
+      if (!leafType) {
         throw new Error(
           `[Naclac/PDA] Arg seed references "${seed.path}" but it is not defined in the instruction arguments.`
         );
       }
 
-      const codec = getIdlCodec(argDef.type);
+      const codec = getIdlCodec(leafType, definedTypes);
       return new Uint8Array(codec.encode(val));
     }
 
@@ -119,7 +147,8 @@ export async function resolvePdas(
   ixDef: IdlInstruction,
   args: Record<string, unknown>,
   userAccounts: Record<string, Address>,
-  targetAccountName?: string
+  targetAccountName?: string,
+  definedTypes?: readonly any[]
 ): Promise<Record<string, Address>> {
   const resolved: Record<string, Address> = {};
   const idlAccounts = ixDef.accounts;
@@ -140,7 +169,7 @@ export async function resolvePdas(
     );
     
     const isAta = basePdfSeeds.some((s) => s.kind === "ata");
-    const derivationProgramId = isAta ? ATA_PROGRAM_ID : programId;
+    const derivationProgramId = isAta ? address(ATA_PROGRAM_ID) : programId;
     
     const seeds = basePdfSeeds.flatMap((seed) => {
       if (seed.kind === "ata") {
@@ -169,7 +198,7 @@ export async function resolvePdas(
         ];
       }
 
-      return [resolveSeed(seed, ixDef, args, { ...userAccounts, ...resolved })];
+      return [resolveSeed(seed, ixDef, args, { ...userAccounts, ...resolved }, definedTypes)];
     });
 
     const [pdaAddress] = await getProgramDerivedAddress({

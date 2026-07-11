@@ -1,32 +1,8 @@
 /**
- * @naclac/client — The core TypeScript SDK for the Naclac framework.
- *
- * @example
- * ```ts
- * import * as naclac from "@naclac/client";
- * import { IDL } from "../target/types/counter_test";
- *
- * const provider: naclac.NaclacProvider = naclac.createProvider("devnet", wallet);
- * const program = new naclac.Program(IDL, provider);
- *
- * // Send a transaction
- * const sig = await program.methods
- *   .initialize()
- *   .accounts({ payer: wallet.address, systemProgram: naclac.SYSTEM_PROGRAM_ID })
- *   .rpc();
- *
- * // Fetch an account
- * const counter = await program.account.Counter.fetch(pdaAddress);
- * console.log(counter.count);
- * ```
+ * @naclac/client — The core shared primitives for the Naclac framework.
  */
 
-export { Program } from "./program";
-export { MethodsBuilder } from "./methods";
-export { AccountFetcher } from "./account";
 export * from "./wrappers";
-
-export type { NaclacProvider } from "./provider";
 
 export type {
   NaclacIdl,
@@ -35,11 +11,13 @@ export type {
   IdlAccountDef,
   IdlField,
   IdlPda,
+  IdlPdaDef,
   IdlSeed,
   IdlEventDef,
   IdlEventField,
   IdlErrorDef,
   IdlConstant,
+  IdlDefinedType,
 } from "./idl";
 
 export {
@@ -52,37 +30,16 @@ export type { NaclacCodec } from "./coder/index";
 export { 
   resolvePdas, 
   translateRpcError, 
-  getRecentBlockhash, 
-  getAssociatedTokenAddress, 
   sleep, 
   logError, 
   padString, 
   toLeBytes, 
-  withRetry 
+  withRetry,
+  decodeBase64,
+  stringifyJson,
+  bigIntReplacer,
+  mapKeysToValues,
 } from "./utils/index";
 export type { ResolvedPda } from "./utils/index";
 
-export { createProvider, loadNodeWallet, transferSol } from "./utils/setup";
-export type { Cluster } from "./utils/setup";
-
-// gill is a fully compatible superset of @solana/kit + @solana/codecs.
-// Re-exporting it gives consumers address, getProgramDerivedAddress,
-// generateKeyPairSigner, and all other @solana/kit primitives without
-// needing a separate @solana/kit import in their code.
-export * from "gill";
-
-export {
-  address,
-  createTransactionMessage,
-  getBase64EncodedWireTransaction,
-  signTransactionMessageWithSigners,
-  createKeyPairSignerFromBytes,
-  setTransactionMessageFeePayerSigner,
-  setTransactionMessageLifetimeUsingBlockhash,
-  appendTransactionMessageInstruction,
-  sendAndConfirmTransactionFactory,
-  AccountRole,
-  pipe,
-} from "@solana/kit";
 export * from "./constants";
-export * from "./utils/token";

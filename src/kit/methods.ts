@@ -10,7 +10,8 @@ import {
   setTransactionMessageLifetimeUsingBlockhash,
   signTransactionMessageWithSigners,
 } from "@solana/kit";
-import { getBase58Decoder } from "@solana/codecs";
+import { getBase58Codec } from "@solana/codecs";
+
 import type {
   Address,
   AccountMeta,
@@ -21,29 +22,35 @@ import type {
 } from "@solana/kit";
 
 import type { NaclacProvider } from "./provider";
-import type { NaclacIdl, IdlInstruction } from "./idl";
-import { encodeInstructionData } from "./coder/instruction";
-import { resolvePdas } from "./utils/pda";
-import { translateRpcError } from "./utils/rpc";
+import type { NaclacIdl, IdlInstruction } from "../idl";
+import { encodeInstructionData } from "../coder/instruction";
+import { resolvePdas } from "../utils/pda";
+import { translateRpcError } from "../utils/rpc";
+import { parseEventsFromLogs } from "../events";
 import {
   SYSTEM_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
   ATA_PROGRAM_ID,
   SYSVAR_RENT_PUBKEY,
-} from "./constants";
+} from "../constants";
+
+/**
+ * The result of `.rpc()`: the confirmed transaction's signature and logs,
+ * plus a convenience method to decode any events it emitted. Reading events
+ * this way (rather than via `Program.addEventListener`/`waitForEvent`, a live
+ * websocket subscription) is race-free — these logs belong to a transaction
+ * that has already confirmed, so there's no timing window where an event
+ * could be missed.
+ */
+export interface NaclacRpcResult {
+  signature: string;
+  logs: string[];
+  parseEvents<T = any>(eventName: string): T[];
+}
 
 /**
  * MethodsBuilder — the fluent instruction pipeline.
- *
- * Usage:
- *   await program.methods.initialize()
- *     .accounts({ payer: wallet.address })
- *     .rpc();
- *
- *   await program.methods.increment({ bump: 254 })
- *     .accounts({ authority: wallet.address })
- *     .rpc();
  */
 export class MethodsBuilder {
   private readonly idl: NaclacIdl;
@@ -52,9 +59,7 @@ export class MethodsBuilder {
   private readonly provider: NaclacProvider;
   private programId: Address;
 
-  /** Accounts explicitly provided by the developer (non-PDA accounts). */
   private _userAccounts: Record<string, Address> = {};
-
   private _extraSigners: TransactionSigner[] = [];
   private _remainingAccounts: Address[] = [];
   private _preInstructions: Instruction<string>[] = [];
@@ -73,15 +78,7 @@ export class MethodsBuilder {
     this.programId = address(idl.address);
   }
 
-  /**
-   * Supply the account addresses for this instruction.
-   * PDA accounts will be auto-resolved from IDL seeds — you only need
-   * to provide the non-PDA accounts (signers, system program, etc.).
-   *
-   * @param accounts - A map of account name → base58 address.
-   */
   accounts(accounts: Record<string, Address | string>): this {
-    // Normalize all values to Address — accepts both typed Address and plain strings
     const normalized: Record<string, Address> = {};
     for (const [key, val] of Object.entries(accounts)) {
       normalized[key] = address(val as string);
@@ -110,23 +107,14 @@ export class MethodsBuilder {
     return this;
   }
 
-  /**
-   * Builds, signs, and sends the transaction. Returns the signature string.
-   *
-   * Execution order:
-   *  1. Auto-resolve PDA accounts from IDL seeds.
-   *  2. Encode instruction data (discriminator + args).
-   *  3. Map accounts → AccountMeta array (isSigner / isMut from IDL).
-   *  4. Create a v0 transaction message.
-   *  5. Sign with provider.signer.
-   *  6. Send and confirm at the configured commitment.
-   */
   private async _buildInstructionMetasAndData() {
     const pdaAccounts = await resolvePdas(
       this.programId,
       this.ixDef,
       this.args,
       this._userAccounts,
+      undefined,
+      this.idl.definedTypes,
     );
 
     const allAccounts: Record<string, Address> = {
@@ -134,7 +122,7 @@ export class MethodsBuilder {
       ...pdaAccounts,
     };
 
-    const data = encodeInstructionData(this.ixDef, this.args);
+    const data = encodeInstructionData(this.ixDef, this.args, this.idl.definedTypes);
 
     type AnyAccountMeta =
       | AccountMeta<Address>
@@ -145,20 +133,18 @@ export class MethodsBuilder {
         let addr = allAccounts[acctDef.name];
 
         if (!addr) {
-          // 1. Try to resolve from IDL hardcoded address
           if (acctDef.address) {
             addr = address(acctDef.address);
           }
-          // 2. Fallback to name-based resolution for common system programs
           else {
             const nameLower = acctDef.name.toLowerCase();
-            if (nameLower === "systemprogram") addr = SYSTEM_PROGRAM_ID;
-            else if (nameLower === "tokenprogram") addr = TOKEN_PROGRAM_ID;
+            if (nameLower === "systemprogram") addr = address(SYSTEM_PROGRAM_ID);
+            else if (nameLower === "tokenprogram") addr = address(TOKEN_PROGRAM_ID);
             else if (nameLower === "token2022program")
-              addr = TOKEN_2022_PROGRAM_ID;
-            else if (nameLower === "ataprogram") addr = ATA_PROGRAM_ID;
+              addr = address(TOKEN_2022_PROGRAM_ID);
+            else if (nameLower === "ataprogram") addr = address(ATA_PROGRAM_ID);
             else if (nameLower === "rent" || nameLower === "sysvarrent")
-              addr = SYSVAR_RENT_PUBKEY;
+              addr = address(SYSVAR_RENT_PUBKEY);
           }
         }
 
@@ -168,7 +154,6 @@ export class MethodsBuilder {
           );
         }
 
-        // Normalize field names: JSON IDL uses "writable"/"signer", TS type uses "isMut"/"isSigner"
         const isWritable =
           (acctDef as any).writable ?? (acctDef as any).isMut ?? false;
         const isSigner =
@@ -200,7 +185,6 @@ export class MethodsBuilder {
       },
     );
 
-    // Append dynamic remaining accounts (default to WRITABLE per Naclac convention)
     for (const addr of this._remainingAccounts) {
       accountMetas.push({
         address: addr,
@@ -273,18 +257,10 @@ export class MethodsBuilder {
     }
   }
 
-  /**
-   * Builds the instruction object.
-   * Alias for Anchor's .instruction() / .buildInstruction().
-   */
   async instruction(): Promise<Instruction<string>> {
     return this.buildInstruction();
   }
 
-  /**
-   * Resolves all account addresses for this instruction (signers, PDAs, etc.).
-   * Useful for debugging or manual transaction assembly.
-   */
   async pubkeys(): Promise<Record<string, Address>> {
     const { accountMetas } = await this._buildInstructionMetasAndData();
     const result: Record<string, Address> = {};
@@ -294,19 +270,12 @@ export class MethodsBuilder {
     return result;
   }
 
-  /**
-   * Signs the transaction and returns the base64-encoded wire transaction.
-   */
   async encoded(): Promise<string> {
     const txMessage = await this.transaction();
     const signedTx = await signTransactionMessageWithSigners(txMessage);
     return getBase64EncodedWireTransaction(signedTx as any);
   }
 
-  /**
-   * Signs and sends the transaction without waiting for confirmation.
-   * Equivalent to Anchor's .send().
-   */
   async send(options: { skipPreflight?: boolean } = {}): Promise<string> {
     const commitment = this.provider.commitment ?? "confirmed";
     const txMessage = await this.transaction();
@@ -330,13 +299,6 @@ export class MethodsBuilder {
     }
   }
 
-  /**
-   * Sends the transaction to a specific RPC URL (e.g. TEE / Rollup endpoint).
-   * Automatically handles signing and base64 encoding.
-   *
-   * @param url - The custom RPC URL (can include tokens).
-   * @param opts - Options including wait for confirmation.
-   */
   async sendTo(
     url: string,
     opts: { confirm?: boolean; timeoutMs?: number } = {},
@@ -403,7 +365,7 @@ export class MethodsBuilder {
     return signature;
   }
 
-  async rpc(): Promise<string> {
+  async rpc(): Promise<NaclacRpcResult> {
     const commitment = this.provider.commitment ?? "confirmed";
     const txMessage = await this.transaction();
 
@@ -420,7 +382,7 @@ export class MethodsBuilder {
       await sendAndConfirm(signedTx as any, { commitment });
     } catch (err: any) {
       translateRpcError(err, this.idl.errors, this.ixDef.accounts);
-      throw err; // Ensure we re-throw after translation
+      throw err;
     }
 
     const signatureMap = (
@@ -430,8 +392,35 @@ export class MethodsBuilder {
       (sig): sig is Uint8Array => sig !== null,
     );
 
-    const sig = signatures[0];
-    return sig ? getBase58Decoder().decode(sig) : "(no signature)";
+    const sigBytes = signatures[0];
+    const signature = sigBytes
+      ? getBase58Codec().decode(sigBytes)
+      : "(no signature)";
+
+    // Fetch the now-confirmed transaction's logs directly — no race, since
+    // this transaction has already landed and its logs already exist (unlike
+    // a live `logsSubscribe` subscription, which can miss events broadcast
+    // before the subscription handshake finishes connecting).
+    let logs: string[] = [];
+    try {
+      const txResult = await rpc
+        .getTransaction(signature, {
+          commitment: commitment === "finalized" ? "finalized" : "confirmed",
+          maxSupportedTransactionVersion: 0,
+        })
+        .send();
+      logs = (txResult?.meta?.logMessages as string[] | undefined) ?? [];
+    } catch {
+      // Logs are a best-effort convenience; a failure fetching them shouldn't
+      // fail an already-confirmed transaction.
+    }
+
+    return {
+      signature,
+      logs,
+      parseEvents: <T = any>(eventName: string) =>
+        parseEventsFromLogs<T>(this.idl, eventName, logs),
+    };
   }
 
   async buildInstruction(): Promise<Instruction<string>> {

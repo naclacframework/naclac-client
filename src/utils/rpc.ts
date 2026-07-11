@@ -1,5 +1,3 @@
-import type { Address, Rpc, Commitment } from "@solana/kit";
-
 const NATIVE_SOLANA_ERRORS: Record<string, string> = {
   "0x0": "Generic Instruction Error / Invalid Account Data",
   "0x1": "Insufficient Funds (Not enough SOL to pay for transaction or rent)",
@@ -37,6 +35,8 @@ const NACLAC_FRAMEWORK_ERROR_TYPES: Record<number, string> = {
   23: "Account type mismatch (Invalid discriminator)",
   24: "Account deserialization failed",
   25: "Account serialization failed",
+  26: "Duplicate mutable account detected in instruction",
+  27: "Cannot close account to itself",
 };
 
 /** A decoded program error from the IDL. */
@@ -160,25 +160,4 @@ export function translateRpcError(
   }
 
   throw err;
-}
-
-import type { NaclacRpc } from "../provider";
-
-/**
- * Fetches a recent blockhash from the RPC at the given commitment.
- *
- * @param rpc        - The @solana/kit Rpc instance.
- * @param commitment - The desired commitment level.
- */
-export async function getRecentBlockhash(
-  rpc: NaclacRpc,
-  commitment: Commitment = "confirmed",
-): Promise<{ blockhash: string; lastValidBlockHeight: bigint }> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const response = (await (rpc as any)
-    .getLatestBlockhash({ commitment })
-    .send()) as {
-    value: { blockhash: string; lastValidBlockHeight: bigint };
-  };
-  return response.value;
 }

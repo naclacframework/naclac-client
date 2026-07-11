@@ -1,5 +1,3 @@
-import { Address } from "gill";
-
 /**
  * A binary-stable wrapper for boolean values.
  * In Naclac Zero-Copy, bool is stored as a u8 (1 or 0).
@@ -13,7 +11,7 @@ export interface Bool {
  * Layout: [32 bytes pubkey, 1 byte hasValue, 7 bytes padding]
  */
 export interface OptPubkey {
-  value: Address | string;
+  value: string;
   hasValue: number;
   padding: number[] | Uint8Array;
 }
@@ -27,3 +25,16 @@ export interface OptU64 {
   hasValue: number;
   padding: number[] | Uint8Array;
 }
+
+/**
+ * A standard string-represented Solana account address.
+ */
+export type Address = string;
+
+/**
+ * Asserts/converts a string value to a Solana Address type.
+ */
+export function address(value: string): Address {
+  return value as Address;
+}
+

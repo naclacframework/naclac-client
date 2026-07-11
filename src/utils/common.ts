@@ -92,3 +92,50 @@ export function logError(e: any) {
   }
   throw e;
 }
+/**
+ * Decodes a base64-encoded string into a Uint8Array.
+ *
+ * Used when reading raw account data or program log data from Solana RPC
+ * responses, which return binary data as base64 strings.
+ *
+ * Works in both browser (atob) and modern Node.js environments.
+ */
+export function decodeBase64(b64: string): Uint8Array {
+  const binaryStr = atob(b64);
+  const bytes = new Uint8Array(binaryStr.length);
+  for (let i = 0; i < binaryStr.length; i++) {
+    bytes[i] = binaryStr.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/**
+ * Safe JSON stringify that handles BigInt values (converting them to base-10 strings).
+ */
+export function stringifyJson(obj: any, space?: string | number): string {
+  return JSON.stringify(
+    obj,
+    (_key, value) => (typeof value === "bigint" ? value.toString() : value),
+    space,
+  );
+}
+
+/**
+ * A standard JSON replacer function that converts BigInt values to strings.
+ * Can be passed directly into JSON.stringify.
+ */
+export function bigIntReplacer(_key: string, value: any): any {
+  return typeof value === "bigint" ? value.toString() : value;
+}
+
+/**
+ * Maps an array of keys (like addresses) and values (fetched results) into a native Map.
+ */
+export function mapKeysToValues<K, V>(keys: K[], values: V[]): Map<K, V> {
+  const map = new Map<K, V>();
+  keys.forEach((key, index) => {
+    map.set(key, values[index]);
+  });
+  return map;
+}
+
